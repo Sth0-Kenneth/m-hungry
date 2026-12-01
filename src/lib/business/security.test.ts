@@ -6,8 +6,8 @@ const sql = readFileSync(resolve(process.cwd(), "supabase/migrations/20260722000
 const phase = readFileSync(resolve(process.cwd(), "supabase/migrations/20260901020407_phase_3_5_features.sql"), "utf8");
 const line = readFileSync(resolve(process.cwd(), "supabase/migrations/20261007043623_line_integration.sql"), "utf8");
 const receiptOcr = readFileSync(resolve(process.cwd(), "supabase/migrations/20261013021826_receipt_ocr_text.sql"), "utf8");
-const limits = readFileSync(resolve(process.cwd(), "supabase/migrations/20261117000100_shared_rate_limits_and_cleanup.sql"), "utf8");
-const ownership = readFileSync(resolve(process.cwd(), "supabase/migrations/20261117000000_cross_tenant_reference_hardening.sql"), "utf8");
+const limits = readFileSync(resolve(process.cwd(), "supabase/migrations/20261117041530_shared_rate_limits_and_cleanup.sql"), "utf8");
+const ownership = readFileSync(resolve(process.cwd(), "supabase/migrations/20261117041514_cross_tenant_reference_hardening.sql"), "utf8");
 
 describe("row-level user data assumptions", () => {
   it("enables RLS and scopes owned tables to auth.uid", () => {

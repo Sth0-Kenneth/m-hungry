@@ -188,6 +188,8 @@ LINE_MESSAGING_CHANNEL_SECRET=your-messaging-channel-secret
 
 The webhook validates `x-line-signature` against the untouched request body before processing it. LINE user IDs and friendship state are server-managed; authenticated browser clients can only read their own connection row.
 
+The daily reminder cron sends **one LINE message per user per day** that lists every item due for a reminder (up to 10, then "and N more"), rather than one message per item, to stay within the Official Account's monthly free message quota. Reminder text (LINE, web push, and in-app) follows the language saved on the user's profile (`profiles.language`, set by the language switcher; default English). Re-running the cron on the same day does not re-send reminders.
+
 ## Environment variables
 
 See `.env.example`. Public variables are limited to non-secret browser configuration. Never prefix Gemini, Firebase Admin, LINE channel credentials, cron, or Supabase service-role secrets with `NEXT_PUBLIC_`.

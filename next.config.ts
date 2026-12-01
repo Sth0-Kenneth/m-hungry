@@ -15,12 +15,31 @@ const securityHeaders = [
   { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
 ];
 
+// Signed-in pages (the (app) route group) must not be stored by the browser,
+// so pressing Back after logout cannot show a cached copy of private data.
+// no-store also makes most browsers skip the back/forward cache for them.
+const privatePageHeaders = [
+  { key: "Cache-Control", value: "private, no-store, max-age=0, must-revalidate" },
+];
+const privatePageSources = [
+  "/dashboard",
+  "/inventory",
+  "/purchases",
+  "/recipes",
+  "/scan",
+  "/settings",
+  "/usage",
+].flatMap((path) => [path, `${path}/:path*`]);
+
 const nextConfig: NextConfig = {
   turbopack: {
     root: process.cwd(),
   },
   async headers() {
-    return [{ source: "/:path*", headers: securityHeaders }];
+    return [
+      { source: "/:path*", headers: securityHeaders },
+      ...privatePageSources.map((source) => ({ source, headers: privatePageHeaders })),
+    ];
   },
 };
 
