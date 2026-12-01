@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { cookies } from "next/headers";
-import { createClient } from "@/lib/supabase/server";
+import { getCurrentUser } from "@/lib/auth";
+import { execute } from "@/lib/db";
 import { LOCALE_COOKIE } from "@/lib/i18n/server";
 
 const localeSchema = z.object({ locale: z.enum(["en", "ja"]) });
@@ -22,15 +23,9 @@ export async function POST(request: Request) {
 
   // Language choice works for visitors via the cookie and is also kept on the
   // authenticated profile so other clients can use the same preference later.
-  const supabase = await createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
+  const user = await getCurrentUser();
   if (user) {
-    await supabase
-      .from("profiles")
-      .update({ language: parsed.data.locale })
-      .eq("id", user.id);
+    await execute("UPDATE profiles SET language = ?, updated_at = UTC_TIMESTAMP(3) WHERE id = ?", [parsed.data.locale, user.id]);
   }
 
   return NextResponse.json({ locale: parsed.data.locale });

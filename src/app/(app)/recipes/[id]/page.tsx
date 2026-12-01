@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
+import { query, queryOne } from "@/lib/db";
 import { getI18n } from "@/lib/i18n/server";
 import { PageHeader } from "@/components/page-header";
 import { CookRecipeButton, type CookRecipeIngredient } from "@/components/cook-recipe-button";
@@ -7,17 +8,23 @@ import { formatQuantityUnit } from "@/lib/business/units";
 import type { RecipeIngredient } from "@/lib/types";
 
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
-  const [{ id }, { user, supabase }, { locale }] = await Promise.all([params, requireUser(), getI18n()]);
-  const { data } = await supabase.from("recipes").select("*").eq("id", id).eq("user_id", user.id).single();
+  const [{ id }, { user }, { locale }] = await Promise.all([params, requireUser(), getI18n()]);
+  const data = await queryOne<{
+    title: string; description: string | null; difficulty: string | null; cooking_time_minutes: number | null; servings: number | null;
+    ingredients_json: unknown; steps_json: unknown; safety_notes_json: unknown;
+  }>("SELECT * FROM recipes WHERE id = ? AND user_id = ?", [id, user.id]);
   if (!data) notFound();
 
   const ingredients = (data.ingredients_json ?? {}) as { used?: RecipeIngredient[]; missing?: RecipeIngredient[] };
   const used = ingredients.used ?? [];
   const inventoryIds = [...new Set(used.flatMap((item) => item.inventoryItemId ? [item.inventoryItemId] : []))];
-  const { data: inventoryRows } = inventoryIds.length
-    ? await supabase.from("inventory_items").select("id,name,quantity,unit,status").eq("user_id", user.id).in("id", inventoryIds)
-    : { data: [] };
-  const inventoryById = new Map((inventoryRows ?? []).map((item) => [item.id, item]));
+  const inventoryRows = inventoryIds.length
+    ? await query<{ id: string; name: string; quantity: number; unit: string; status: string }>(
+        "SELECT id, name, quantity, unit, status FROM inventory_items WHERE user_id = ? AND id IN (?)",
+        [user.id, inventoryIds],
+      )
+    : [];
+  const inventoryById = new Map(inventoryRows.map((item) => [item.id, item]));
   const cookIngredients: CookRecipeIngredient[] = used.map((ingredient) => {
     const inventory = ingredient.inventoryItemId ? inventoryById.get(ingredient.inventoryItemId) : undefined;
     return {
@@ -36,7 +43,7 @@ export default async function Page({ params }: { params: Promise<{ id: string }>
       <PageHeader
         eyebrow={`${data.difficulty ?? ""} · ${data.cooking_time_minutes ?? "?"} ${ja ? "分" : "min"} · ${data.servings ?? "?"} ${ja ? "人分" : "servings"}`}
         title={data.title}
-        description={data.description}
+        description={data.description ?? undefined}
       />
       <div className="grid gap-4 md:grid-cols-2">
         <section className="card p-5">

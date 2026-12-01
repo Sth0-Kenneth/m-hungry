@@ -1,10 +1,10 @@
 import { NextResponse } from "next/server";
-import { serverEnv } from "@/lib/server-env";
+import { isDatabaseConfigured, serverEnv } from "@/lib/server-env";
 import { adminMessaging } from "@/lib/firebase-admin";
 import { getSiteUrl } from "@/lib/site-url";
 import { isLineMessagingConfigured, sendLinePush } from "@/lib/line/messaging";
 import { secureEquals } from "@/lib/secure-compare";
-import { createAdminClient } from "@/lib/supabase/admin";
+import { execute, newId, query } from "@/lib/db";
 import {
   buildItemReminder,
   buildLineDigest,
@@ -31,31 +31,31 @@ async function run(request: Request) {
   if (!serverEnv.CRON_SECRET || !secureEquals(request.headers.get("authorization"), `Bearer ${serverEnv.CRON_SECRET}`)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
-  const supabase = createAdminClient();
-  if (!supabase) {
+  if (!isDatabaseConfigured) {
     return NextResponse.json({ error: "Server database credentials are not configured" }, { status: 503 });
   }
 
-  // The cron runs at 00:00 UTC (09:00 JST), so the UTC date is also the JST date.
+  // Reminder days are counted in UTC dates. Run the job at 00:00 UTC
+  // (09:00 JST) so the UTC date is also the Japanese date.
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
   const last = new Date(today);
   last.setUTCDate(last.getUTCDate() + 7);
-  const todayIso = today.toISOString();
 
   const items: DueItem[] = [];
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from("inventory_items")
-      .select("id,user_id,name,expiration_date")
-      .eq("status", "available")
-      .gte("expiration_date", todayIso.slice(0, 10))
-      .lte("expiration_date", last.toISOString().slice(0, 10))
-      .order("id")
-      .range(from, from + PAGE_SIZE - 1);
-    if (error) return NextResponse.json({ error: "Reminder query failed" }, { status: 500 });
-    items.push(...(data as DueItem[]));
-    if (data.length < PAGE_SIZE) break;
+  try {
+    for (let from = 0; ; from += PAGE_SIZE) {
+      const page = await query<DueItem>(
+        `SELECT id, user_id, name, expiration_date FROM inventory_items
+          WHERE status = 'available' AND expiration_date BETWEEN ? AND ?
+          ORDER BY id LIMIT ? OFFSET ?`,
+        [today.toISOString().slice(0, 10), last.toISOString().slice(0, 10), PAGE_SIZE, from],
+      );
+      items.push(...page);
+      if (page.length < PAGE_SIZE) break;
+    }
+  } catch {
+    return NextResponse.json({ error: "Reminder query failed" }, { status: 500 });
   }
 
   const itemsByUser = new Map<string, DueItem[]>();
@@ -70,23 +70,24 @@ async function run(request: Request) {
   const languageByUser = new Map<string, string | null>();
   const lineByUser = new Map<string, LineConnection>();
   const lineConfigured = isLineMessagingConfigured();
-  for (const userIds of chunks([...itemsByUser.keys()], USER_CHUNK)) {
-    const [settings, profiles, lines] = await Promise.all([
-      supabase.from("user_settings").select("user_id,reminder_days,push_enabled").in("user_id", userIds),
-      supabase.from("profiles").select("id,language").in("id", userIds),
-      lineConfigured
-        ? supabase
-            .from("line_connections")
-            .select("user_id,line_user_id,messaging_enabled,friend_status")
-            .in("user_id", userIds)
-        : Promise.resolve({ data: [] as LineConnection[], error: null }),
-    ]);
-    if (settings.error || profiles.error || lines.error) {
-      return NextResponse.json({ error: "Reminder settings query failed" }, { status: 500 });
+  try {
+    for (const userIds of chunks([...itemsByUser.keys()], USER_CHUNK)) {
+      const [settings, profiles, lines] = await Promise.all([
+        query<Settings>("SELECT user_id, reminder_days, push_enabled FROM user_settings WHERE user_id IN (?)", [userIds]),
+        query<Profile>("SELECT id, language FROM profiles WHERE id IN (?)", [userIds]),
+        lineConfigured
+          ? query<LineConnection>(
+              "SELECT user_id, line_user_id, messaging_enabled, friend_status FROM line_connections WHERE user_id IN (?)",
+              [userIds],
+            )
+          : Promise.resolve([] as LineConnection[]),
+      ]);
+      for (const row of settings) settingsByUser.set(row.user_id, row);
+      for (const row of profiles) languageByUser.set(row.id, row.language);
+      for (const row of lines) lineByUser.set(row.user_id, row);
     }
-    for (const row of settings.data as Settings[]) settingsByUser.set(row.user_id, row);
-    for (const row of profiles.data as Profile[]) languageByUser.set(row.id, row.language);
-    for (const row of (lines.data ?? []) as LineConnection[]) lineByUser.set(row.user_id, row);
+  } catch {
+    return NextResponse.json({ error: "Reminder settings query failed" }, { status: 500 });
   }
 
   let created = 0;
@@ -109,27 +110,23 @@ async function run(request: Request) {
     const line = lineByUser.get(userId);
     const canSendFcm = Boolean(settings.push_enabled && messaging);
     const canSendLine = Boolean(line?.messaging_enabled && line.friend_status === "friend");
-    const texts = new Map(due.map((item) => [item.id, buildItemReminder(item.name, item.days, locale)]));
 
-    // ignoreDuplicates returns only rows inserted now, so a re-run on the same
-    // day never re-sends reminders that were already created.
-    const { data: inserted, error: insertError } = await supabase
-      .from("notifications")
-      .upsert(
-        due.map((item) => ({
-          user_id: userId,
-          inventory_item_id: item.id,
-          notification_type: "expiration",
-          title: texts.get(item.id)!.title,
-          message: texts.get(item.id)!.message,
-          scheduled_for: todayIso,
-          reminder_days: item.days,
-          delivery_status: canSendFcm || canSendLine ? "pending" : "in_app",
-        })),
-        { onConflict: "inventory_item_id,reminder_days,scheduled_for", ignoreDuplicates: true },
-      )
-      .select("id,inventory_item_id");
-    if (insertError || !inserted?.length) continue;
+    // INSERT IGNORE against the (item, reminder day, run date) unique key: a
+    // row is only created the first time, so a re-run on the same day never
+    // re-sends reminders that were already created.
+    const inserted: { id: string; inventory_item_id: string }[] = [];
+    for (const item of due) {
+      const { title, message } = buildItemReminder(item.name, item.days, locale);
+      const id = newId();
+      const rows = await execute(
+        `INSERT IGNORE INTO notifications
+           (id, user_id, inventory_item_id, notification_type, title, message, scheduled_for, reminder_days, delivery_status)
+         VALUES (?, ?, ?, 'expiration', ?, ?, ?, ?, ?)`,
+        [id, userId, item.id, title, message, today, item.days, canSendFcm || canSendLine ? "pending" : "in_app"],
+      ).catch(() => 0);
+      if (rows === 1) inserted.push({ id, inventory_item_id: item.id });
+    }
+    if (!inserted.length) continue;
     created += inserted.length;
     if (!canSendFcm && !canSendLine) continue;
 
@@ -137,15 +134,14 @@ async function run(request: Request) {
     const delivered = new Set<string>();
 
     if (canSendFcm && messaging) {
-      const { data: subscriptions } = await supabase
-        .from("notification_subscriptions")
-        .select("id,token")
-        .eq("user_id", userId)
-        .eq("enabled", true);
+      const subscriptions = await query<{ id: string; token: string }>(
+        "SELECT id, token FROM notification_subscriptions WHERE user_id = ? AND enabled = 1",
+        [userId],
+      ).catch(() => []);
       const disabled = new Set<string>();
       for (const item of fresh) {
-        const { title, message } = texts.get(item.id)!;
-        for (const subscription of subscriptions ?? []) {
+        const { title, message } = buildItemReminder(item.name, item.days, locale);
+        for (const subscription of subscriptions) {
           if (disabled.has(subscription.id)) continue;
           try {
             await messaging.send({
@@ -157,7 +153,7 @@ async function run(request: Request) {
             delivered.add(item.id);
           } catch {
             disabled.add(subscription.id);
-            await supabase.from("notification_subscriptions").update({ enabled: false }).eq("id", subscription.id);
+            await execute("UPDATE notification_subscriptions SET enabled = 0 WHERE id = ?", [subscription.id]).catch(() => 0);
           }
         }
       }
@@ -171,10 +167,7 @@ async function run(request: Request) {
         if (result.sent) {
           lineSent += 1;
           for (const item of fresh) delivered.add(item.id);
-          await supabase
-            .from("line_connections")
-            .update({ last_delivery_at: new Date().toISOString() })
-            .eq("user_id", userId);
+          await execute("UPDATE line_connections SET last_delivery_at = UTC_TIMESTAMP(3) WHERE user_id = ?", [userId]).catch(() => 0);
         }
       } catch (caught) {
         // Keep the in-app notifications even if LINE is unavailable.
@@ -186,13 +179,13 @@ async function run(request: Request) {
     const sentIds = inserted.filter((row) => delivered.has(row.inventory_item_id)).map((row) => row.id);
     const failedIds = inserted.filter((row) => !delivered.has(row.inventory_item_id)).map((row) => row.id);
     if (sentIds.length) {
-      await supabase
-        .from("notifications")
-        .update({ sent_at: new Date().toISOString(), delivery_status: "sent" })
-        .in("id", sentIds);
+      await execute(
+        "UPDATE notifications SET sent_at = UTC_TIMESTAMP(3), delivery_status = 'sent' WHERE id IN (?)",
+        [sentIds],
+      ).catch(() => 0);
     }
     if (failedIds.length) {
-      await supabase.from("notifications").update({ delivery_status: "failed" }).in("id", failedIds);
+      await execute("UPDATE notifications SET delivery_status = 'failed' WHERE id IN (?)", [failedIds]).catch(() => 0);
     }
   }
 

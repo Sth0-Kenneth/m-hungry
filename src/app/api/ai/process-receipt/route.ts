@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
 import { consumeRequestLimits } from "@/lib/api";
+import { getCurrentUser } from "@/lib/auth";
+import { imageExists } from "@/lib/storage";
 import { extractReceipt } from "@/lib/ai/receipt";
 import { GeminiRequestError } from "@/lib/ai/client";
 import { getI18n } from "@/lib/i18n/server";
@@ -15,12 +16,9 @@ const input = z.object({
 export async function POST(request: Request) {
   const { t, locale } = await getI18n();
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) return NextResponse.json({ error: t("receipt.authRequired") }, { status: 401 });
-    const limited = await consumeRequestLimits(supabase, user.id, "receipt", 5, true);
+    const limited = await consumeRequestLimits(user.id, "receipt", 5, true);
     if (limited !== "ok") {
       return NextResponse.json(
         { error: t(limited === "daily" ? "receipt.dailyLimited" : "receipt.rateLimited") },
@@ -31,8 +29,7 @@ export async function POST(request: Request) {
     if (!parsed.success || !parsed.data.imagePath.startsWith(`${user.id}/`)) {
       return NextResponse.json({ error: t("receipt.invalidPath") }, { status: 400 });
     }
-    const { error } = await supabase.storage.from("receipts").createSignedUrl(parsed.data.imagePath, 60);
-    if (error) return NextResponse.json({ error: t("receipt.imageNotFound") }, { status: 404 });
+    if (!(await imageExists("receipts", parsed.data.imagePath, user.id))) return NextResponse.json({ error: t("receipt.imageNotFound") }, { status: 404 });
     const receipt = await extractReceipt(parsed.data.ocrText, locale);
     return NextResponse.json(receipt);
   } catch (reason) {

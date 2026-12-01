@@ -2,8 +2,6 @@ import { z } from "zod";
 
 const schema = z.object({
   NEXT_PUBLIC_SITE_URL: z.string().url().optional(),
-  NEXT_PUBLIC_SUPABASE_URL: z.string().url().optional(),
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().min(1).optional(),
   NEXT_PUBLIC_FIREBASE_API_KEY: z.string().min(1).optional(),
   NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: z.string().min(1).optional(),
   NEXT_PUBLIC_FIREBASE_PROJECT_ID: z.string().min(1).optional(),
@@ -11,15 +9,13 @@ const schema = z.object({
   NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: z.string().min(1).optional(),
   NEXT_PUBLIC_FIREBASE_APP_ID: z.string().min(1).optional(),
   NEXT_PUBLIC_FIREBASE_VAPID_KEY: z.string().min(1).optional(),
-  NEXT_PUBLIC_LINE_LOGIN_ENABLED: z.enum(["true", "false"]).default("false"),
+  NEXT_PUBLIC_LINE_ENABLED: z.enum(["true", "false"]).default("false"),
   NEXT_PUBLIC_LINE_OFFICIAL_ACCOUNT_URL: z.string().url().optional(),
   USE_MOCK_AI: z.enum(["true", "false"]).default("true"),
 });
 
 export const env = schema.parse({
   NEXT_PUBLIC_SITE_URL: process.env.NEXT_PUBLIC_SITE_URL,
-  NEXT_PUBLIC_SUPABASE_URL: process.env.NEXT_PUBLIC_SUPABASE_URL,
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
   NEXT_PUBLIC_FIREBASE_API_KEY: process.env.NEXT_PUBLIC_FIREBASE_API_KEY,
   NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: process.env.NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN,
   NEXT_PUBLIC_FIREBASE_PROJECT_ID: process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID,
@@ -27,11 +23,8 @@ export const env = schema.parse({
   NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: process.env.NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID,
   NEXT_PUBLIC_FIREBASE_APP_ID: process.env.NEXT_PUBLIC_FIREBASE_APP_ID,
   NEXT_PUBLIC_FIREBASE_VAPID_KEY: process.env.NEXT_PUBLIC_FIREBASE_VAPID_KEY,
-  NEXT_PUBLIC_LINE_LOGIN_ENABLED: process.env.NEXT_PUBLIC_LINE_LOGIN_ENABLED,
+  NEXT_PUBLIC_LINE_ENABLED: process.env.NEXT_PUBLIC_LINE_ENABLED,
   NEXT_PUBLIC_LINE_OFFICIAL_ACCOUNT_URL: process.env.NEXT_PUBLIC_LINE_OFFICIAL_ACCOUNT_URL,
   USE_MOCK_AI: process.env.USE_MOCK_AI,
 });
 
-export const isConfigured = Boolean(
-  env.NEXT_PUBLIC_SUPABASE_URL && env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
-);

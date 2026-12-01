@@ -1,6 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticated } from "@/lib/api";
+import { query } from "@/lib/db";
+import { recordRecipeUsage } from "@/lib/data/inventory-ops";
 
 const input = z.object({
   items: z.array(z.object({
@@ -23,12 +25,11 @@ export async function POST(request: Request) {
   }
 
   const ids = parsed.data.items.map((item) => item.inventoryItemId);
-  const { data: inventory, error: inventoryError } = await auth.supabase
-    .from("inventory_items")
-    .select("id,quantity,unit,status")
-    .eq("user_id", auth.user.id)
-    .in("id", ids);
-  if (inventoryError || inventory?.length !== ids.length) {
+  const inventory = await query<{ id: string; quantity: number; unit: string; status: string }>(
+    "SELECT id, quantity, unit, status FROM inventory_items WHERE user_id = ? AND id IN (?)",
+    [auth.user.id, ids],
+  ).catch(() => null);
+  if (!inventory || inventory.length !== ids.length) {
     return NextResponse.json({ error: "One or more inventory items are unavailable." }, { status: 409 });
   }
 
@@ -46,10 +47,9 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Adjust the amount to the currently available inventory." }, { status: 409 });
   }
 
-  const { error } = await auth.supabase.rpc("record_recipe_usage", {
-    p_items: deductions,
-  });
-  if (error) {
+  try {
+    await recordRecipeUsage(auth.user.id, deductions.filter((item) => item !== null));
+  } catch {
     return NextResponse.json({ error: "Could not update inventory. Check available quantities." }, { status: 409 });
   }
   return NextResponse.json({ ok: true });

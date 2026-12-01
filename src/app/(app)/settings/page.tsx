@@ -6,20 +6,26 @@ import { getI18n } from "@/lib/i18n/server";
 import { NotificationSettings } from "@/components/notification-settings";
 import { LineSettings } from "@/components/line-settings";
 import { env } from "@/lib/env";
-import { LINE_PROVIDER } from "@/lib/line/identity";
+import { query, queryOne } from "@/lib/db";
+
+type LineConnection = { display_name: string | null; messaging_enabled: boolean; friend_status: string };
 
 export default async function Page() {
-  const [{ user, supabase }, { t }] = await Promise.all([requireUser(), getI18n()]);
-  const lineEnabled = env.NEXT_PUBLIC_LINE_LOGIN_ENABLED === "true";
-  const lineIdentityConnected = user.identities?.some((identity) => identity.provider === LINE_PROVIDER) ?? false;
-  const [{data:settings},{data:notifications},lineResult]=await Promise.all([
-    supabase.from("user_settings").select("reminder_days,preferred_cooking_time").eq("user_id",user.id).maybeSingle(),
-    supabase.from("notifications").select("id,title,message,created_at,read_at").eq("user_id",user.id).order("created_at",{ascending:false}).limit(20),
+  const [{ user }, { t }] = await Promise.all([requireUser(), getI18n()]);
+  const lineEnabled = env.NEXT_PUBLIC_LINE_ENABLED === "true";
+  const [settings, notifications, lineConnection] = await Promise.all([
+    queryOne<{ reminder_days: number[] | null; preferred_cooking_time: number | null }>(
+      "SELECT reminder_days, preferred_cooking_time FROM user_settings WHERE user_id = ?",
+      [user.id],
+    ),
+    query<{ id: string; title: string; message: string; created_at: string; read_at: string | null }>(
+      "SELECT id, title, message, created_at, read_at FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 20",
+      [user.id],
+    ),
     lineEnabled
-      ? supabase.from("line_connections").select("display_name,messaging_enabled,friend_status").eq("user_id",user.id).maybeSingle()
-      : Promise.resolve({ data: null }),
+      ? queryOne<LineConnection>("SELECT display_name, messaging_enabled, friend_status FROM line_connections WHERE user_id = ?", [user.id])
+      : Promise.resolve(null),
   ]);
-  const lineConnection = lineResult.data;
   const friendStatus = lineConnection?.friend_status === "friend" || lineConnection?.friend_status === "not_friend" || lineConnection?.friend_status === "blocked"
     ? lineConnection.friend_status
     : "unknown";
@@ -28,7 +34,7 @@ export default async function Page() {
       <PageHeader eyebrow={t("settings.eyebrow")} title={t("settings.title")} />
       <section className="card p-6">
         <p className="label">{t("settings.signedIn")}</p>
-        <p>{user.email ?? lineConnection?.display_name ?? t("line.connectedAccount")}</p>
+        <p>{user.display_name ? `${user.display_name} · ${user.email}` : user.email}</p>
         <hr className="my-6 border-[#e0e3dc]" />
         <h2 className="text-2xl">{t("settings.interfaceLanguage")}</h2>
         <p className="mt-2 text-sm text-[#607168]">{t("settings.languageCopy")}</p>
@@ -42,8 +48,9 @@ export default async function Page() {
       {lineEnabled && (
         <div className="mt-6">
           <LineSettings
-            connected={lineIdentityConnected}
-            synced={Boolean(lineConnection)}
+            // Remount when the webhook links LINE, so local state starts from the server values.
+            key={`${Boolean(lineConnection)}-${lineConnection?.messaging_enabled ?? false}`}
+            connected={Boolean(lineConnection)}
             displayName={lineConnection?.display_name ?? null}
             messagingEnabled={lineConnection?.messaging_enabled ?? false}
             friendStatus={friendStatus}
@@ -51,7 +58,7 @@ export default async function Page() {
           />
         </div>
       )}
-      <div className="mt-6"><NotificationSettings initialDays={settings?.reminder_days??[0,1,3]} initialTime={Number(settings?.preferred_cooking_time)||30} notifications={notifications??[]}/></div>
+      <div className="mt-6"><NotificationSettings initialDays={settings?.reminder_days??[0,1,3]} initialTime={Number(settings?.preferred_cooking_time)||30} notifications={notifications}/></div>
     </main>
   );
 }

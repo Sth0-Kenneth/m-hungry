@@ -2,6 +2,8 @@
 
 English | [日本語](README.ja.md)
 
+> **`local-mysql` branch:** this version runs entirely on your computer with **MySQL** instead of Supabase (local email/password sessions, images on disk, `pnpm reminders` instead of Vercel Cron). Start with **[docs/LOCAL_MYSQL_SETUP.md](docs/LOCAL_MYSQL_SETUP.md)**. The Supabase, Vercel and LINE Login sections below describe the `main` branch. For LINE on this branch, see [docs/LINE_REMINDER_SETUP.md](docs/LINE_REMINDER_SETUP.md).
+
 mHungry is a mobile-first household food inventory with working Phases 1–5: authentication, inventory and usage, receipt/food/expiration scanning, inventory-aware recipe generation and web search, expiration reminders, web push, and PWA support. The interface can be switched between English and Japanese.
 
 AI results are suggestions only. Users must confirm every scanned value. Expiration dates alone do not establish food safety.
@@ -40,15 +42,19 @@ AI results are suggestions only. Users must confirm every scanned value. Expirat
 
 ## Local setup
 
-Requirements: Node.js 20.9+ and pnpm 10+.
+Requirements: Node.js 20.9+, pnpm 10+, and MySQL 8.0.13+ (or Docker).
 
 ```bash
 git clone <repository-url>
 cd <repository-folder>
+git switch local-mysql
 pnpm install
-cp .env.example .env.local
+cp .env.example .env.local   # set DATABASE_URL
+pnpm db:init
 pnpm dev
 ```
+
+Full instructions: [docs/LOCAL_MYSQL_SETUP.md](docs/LOCAL_MYSQL_SETUP.md).
 
 Open [http://localhost:3000](http://localhost:3000).
 
@@ -240,6 +246,7 @@ pnpm dlx vercel@latest --prod
 ```bash
 pnpm install
 cp .env.example .env.local
-# Fill in Supabase variables, then:
+# Set DATABASE_URL, then:
+pnpm db:init
 pnpm dev
 ```

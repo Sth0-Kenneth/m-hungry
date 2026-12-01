@@ -4,8 +4,10 @@ import { z } from "zod";
 const serverSchema = z.object({
   GEMINI_API_KEY: z.string().min(1).optional(),
   GEMINI_MODEL: z.string().min(1).default("gemini-2.5-flash"),
-  SUPABASE_SERVICE_ROLE_KEY: z.string().min(1).optional(),
-  SUPABASE_SECRET_KEY: z.string().min(1).optional(),
+  // mysql://user:password@host:3306/database
+  DATABASE_URL: z.string().regex(/^mysql:\/\//, "DATABASE_URL must start with mysql://").optional(),
+  // Where uploaded receipt/food images are written. Relative paths resolve from the project root.
+  STORAGE_DIR: z.string().min(1).default("storage"),
   CRON_SECRET: z.string().min(16).optional(),
   FIREBASE_ADMIN_PROJECT_ID: z.string().min(1).optional(),
   FIREBASE_ADMIN_CLIENT_EMAIL: z.string().email().optional(),
@@ -19,8 +21,8 @@ const serverSchema = z.object({
 export const serverEnv = serverSchema.parse({
   GEMINI_API_KEY: process.env.GEMINI_API_KEY,
   GEMINI_MODEL: process.env.GEMINI_MODEL,
-  SUPABASE_SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY,
-  SUPABASE_SECRET_KEY: process.env.SUPABASE_SECRET_KEY,
+  DATABASE_URL: process.env.DATABASE_URL,
+  STORAGE_DIR: process.env.STORAGE_DIR,
   CRON_SECRET: process.env.CRON_SECRET,
   FIREBASE_ADMIN_PROJECT_ID: process.env.FIREBASE_ADMIN_PROJECT_ID,
   FIREBASE_ADMIN_CLIENT_EMAIL: process.env.FIREBASE_ADMIN_CLIENT_EMAIL,
@@ -30,3 +32,5 @@ export const serverEnv = serverSchema.parse({
   USE_MOCK_AI: process.env.USE_MOCK_AI,
   AI_DAILY_LIMIT: process.env.AI_DAILY_LIMIT,
 });
+
+export const isDatabaseConfigured = Boolean(serverEnv.DATABASE_URL);

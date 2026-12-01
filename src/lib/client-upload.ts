@@ -1,20 +1,29 @@
 "use client";
-import { createClient } from "@/lib/supabase/client";
-import { imageStoragePath, imageUploadDetails } from "@/lib/image-upload";
+import { imageUploadDetails } from "@/lib/image-upload";
 
-export async function uploadFoodImage(file: File) {
-  const supabase = createClient();
-  const {
-    data: { user },
-  } = await supabase.auth.getUser();
-  if (!user) throw new Error("Your session expired. Please log in again.");
+type Bucket = "receipts" | "food-images";
 
-  const upload = imageUploadDetails(file);
-  const path = imageStoragePath(user.id, upload.extension);
-  const { error } = await supabase.storage
-    .from("food-images")
-    .upload(path, file, { contentType: upload.contentType, upsert: false });
-  if (error) throw new Error("Image upload failed. Check the food-images bucket policies.");
+/** Uploads an image to the local storage API and returns its storage path. */
+export async function uploadImage(bucket: Bucket, file: File) {
+  imageUploadDetails(file); // fail fast on type/size before uploading
+  const body = new FormData();
+  body.set("bucket", bucket);
+  body.set("file", file);
+  const response = await fetch("/api/uploads", { method: "POST", body });
+  if (response.status === 401) throw new Error("Your session expired. Please log in again.");
+  const result = (await response.json().catch(() => ({}))) as { path?: string; error?: string };
+  if (!response.ok || !result.path) throw new Error(result.error || "Image upload failed.");
+  return { path: result.path };
+}
 
-  return { path, user, supabase };
+export function uploadFoodImage(file: File) {
+  return uploadImage("food-images", file);
+}
+
+export async function deleteUploadedImage(bucket: Bucket, path: string) {
+  await fetch("/api/uploads", {
+    method: "DELETE",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ bucket, path }),
+  }).catch(() => undefined);
 }

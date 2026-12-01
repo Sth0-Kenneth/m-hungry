@@ -1,20 +1,22 @@
 import Link from "next/link";
 import { Camera, ReceiptText, Search, CalendarSearch, ArrowRight, Package, Utensils, Trash2, Bell } from "lucide-react";
 import { requireUser } from "@/lib/auth";
+import { query, queryOne } from "@/lib/db";
 import type { InventoryItem } from "@/lib/types";
 import { getExpirationState } from "@/lib/business/expiration";
 import { InventoryCard } from "@/components/inventory-card";
 import { getI18n } from "@/lib/i18n/server";
 
 export default async function Page() {
-  const [{ user, supabase }, { t, locale }] = await Promise.all([requireUser(), getI18n()]);
+  const [{ user }, { t, locale }] = await Promise.all([requireUser(), getI18n()]);
   const today = new Date().toISOString().slice(0, 10);
-  const [{ data: items }, { data: usage }, {data:recipes}, {count:unread}] = await Promise.all([
-    supabase.from("inventory_items").select("*").eq("user_id", user.id).eq("status", "available").order("created_at", { ascending: false }),
-    supabase.from("usage_logs").select("action,quantity,estimated_value").eq("user_id", user.id).gte("used_at", `${today}T00:00:00`),
-    supabase.from("recipes").select("id,title,description,cooking_time_minutes").eq("user_id",user.id).order("created_at",{ascending:false}).limit(2),
-    supabase.from("notifications").select("id",{count:"exact",head:true}).eq("user_id",user.id).is("read_at",null),
+  const [items, usage, recipes, unreadRow] = await Promise.all([
+    query<InventoryItem>("SELECT * FROM inventory_items WHERE user_id = ? AND status = 'available' ORDER BY created_at DESC", [user.id]),
+    query<{ action: string; quantity: number; estimated_value: number | null }>("SELECT action, quantity, estimated_value FROM usage_logs WHERE user_id = ? AND used_at >= ?", [user.id, new Date(`${today}T00:00:00Z`)]),
+    query<{ id: string; title: string; description: string | null; cooking_time_minutes: number | null }>("SELECT id, title, description, cooking_time_minutes FROM recipes WHERE user_id = ? ORDER BY created_at DESC LIMIT 2", [user.id]),
+    queryOne<{ unread: number }>("SELECT COUNT(*) AS unread FROM notifications WHERE user_id = ? AND read_at IS NULL", [user.id]),
   ]);
+  const unread = Number(unreadRow?.unread ?? 0);
   const inventory = (items ?? []) as InventoryItem[];
   const states = inventory.map((item) => getExpirationState(item.expiration_date));
   const waste = (usage ?? []).filter((entry) => entry.action === "discarded").reduce((sum, entry) => sum + Number(entry.estimated_value || 0), 0);

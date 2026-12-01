@@ -1,194 +1,142 @@
-# LINE Reminder Setup Manual
+# LINE Reminder Setup Manual (local MySQL version)
 
-This guide walks through enabling **LINE expiration reminders** in mHungry: from creating the LINE channels, to configuring Supabase and Vercel, to verifying that a user receives the daily reminder in LINE.
+This guide enables **LINE expiration reminders** for the local MySQL build (`local-mysql` branch). For the Supabase/Vercel version, see this file on the `main` branch.
 
-LINE integration is optional. Until it is configured, the LINE UI stays hidden and reminders fall back to in-app notifications (and web push, if Firebase is configured).
+LINE is optional. Without it, reminders still appear as in-app notifications.
+
+> First get the app running with MySQL: see [LOCAL_MYSQL_SETUP.md](LOCAL_MYSQL_SETUP.md).
 
 ---
 
 ## 1. How it works
 
 ```
-LINE Login channel ──(OIDC via Supabase "custom:line")──▶ user links LINE to their mHungry account
-                                                            │
-                                                            ▼
-                                          /api/line/sync  → saves row in line_connections
-                                                            │
-LINE Official Account ──(follow / unfollow webhook)──▶ /api/line/webhook → updates friend_status
-                                                            │
-Vercel Cron (00:00 UTC = 09:00 JST) ──▶ /api/cron/expiration-reminders
-                                          → finds items expiring per user's reminder days
-                                          → sends ONE LINE digest message per user per day
+User: Settings → "Get a link code"  ─────────▶  MH-7K2P9QXA (valid 15 min)
+User: sends MH-7K2P9QXA to the Official Account in LINE
+LINE ──(signed webhook)──▶ /api/line/webhook  → matches the code
+                                               → saves the sender's LINE user ID (line_connections)
+                                               → replies "LINE is linked"
+pnpm reminders (daily) ──▶ /api/cron/expiration-reminders
+                                               → ONE LINE digest per user per day
 ```
+
+The local build has no LINE Login. Instead, sending the one-time code from LINE proves the user owns both accounts. The webhook learns the LINE user ID from the message itself.
 
 A user receives LINE reminders only when **all** of these are true:
 
 | Condition | Where it is set |
 | --- | --- |
-| LINE Messaging API is configured on the server | `LINE_MESSAGING_CHANNEL_ACCESS_TOKEN` env var |
-| The user has linked their LINE account | Settings → **Link LINE account** |
-| The user is a friend of the Official Account (`friend_status = 'friend'`) | Adding the OA as a friend |
-| The user turned LINE messages on (`messaging_enabled = true`) | Settings → **Enable LINE messages** |
-| An item expires on one of the user's reminder days (default: 0, 1, 3 days before) | Settings → **Expiration reminders** |
+| `LINE_MESSAGING_CHANNEL_ACCESS_TOKEN` is set | `.env.local` |
+| The user linked LINE by sending their code | Settings → **Get a link code** |
+| The user hasn't blocked the Official Account | Blocking sets `friend_status = 'blocked'` |
+| LINE messages are enabled (on by default after linking) | Settings → **Enable / Disable LINE messages** |
+| An item expires on one of the user's reminder days (default 0, 1, 3 days before) | Settings → **Expiration reminders** |
 
 ---
 
 ## 2. Prerequisites
 
-- A LINE account with access to [LINE Developers Console](https://developers.line.biz/console/) and [LINE Official Account Manager](https://manager.line.biz/)
-- Access to the project's **Supabase** dashboard (and the Supabase CLI via `pnpm dlx supabase@latest`)
-- Access to the **Vercel** project (environment variables and cron)
-- The production domain of the app, e.g. `https://your-domain.example`
+- The app running locally with MySQL (`pnpm dev`)
+- A LINE account with access to [LINE Official Account Manager](https://manager.line.biz/) and the [LINE Developers Console](https://developers.line.biz/console/)
+- A tunnel that gives your local app a public **HTTPS** URL, because LINE cannot reach `localhost`. For example:
+  - [ngrok](https://ngrok.com/): `ngrok http 3000`
+  - Cloudflare Tunnel: `cloudflared tunnel --url http://localhost:3000`
 
 ---
 
-## 3. Create the LINE channels
+## 3. Create the Official Account and Messaging API channel
 
-> **Important:** The LINE Login channel and the Messaging API channel **must belong to the same LINE provider**. LINE user IDs are scoped per provider; if they differ, the cron will push to an ID the Messaging API does not recognise and delivery will fail.
+You need **only a Messaging API channel**. The LINE Login channel and Supabase provider setup from the `main` branch are not used here.
 
-### 3.1 Create a provider
-
-1. Open LINE Developers Console → **Create a new provider** (e.g. `mHungry`).
-
-### 3.2 Create the Messaging API channel (Official Account)
-
-1. In LINE Official Account Manager, create an Official Account (e.g. `mHungry`).
-2. In the OA's **Settings → Messaging API**, click **Enable Messaging API** and choose the provider from step 3.1.
-   (New Messaging API channels are created this way, from the Official Account, rather than directly in the Developers Console.)
-3. Back in LINE Developers Console, open the new **Messaging API** channel:
-   - **Basic settings → Channel secret** → copy it. This is `LINE_MESSAGING_CHANNEL_SECRET`.
-   - **Messaging API → Channel access token (long-lived)** → click **Issue** and copy it. This is `LINE_MESSAGING_CHANNEL_ACCESS_TOKEN`.
-   - **Messaging API → Bot basic ID / QR code** → note the add-friend URL (e.g. `https://lin.ee/xxxxxxx`). This is `NEXT_PUBLIC_LINE_OFFICIAL_ACCOUNT_URL`.
-4. (Recommended) In LINE Official Account Manager → **Response settings**, turn **Auto-response messages** off so users don't get a generic auto-reply. Leave **Webhooks** on.
-
-### 3.3 Create the LINE Login channel
-
-1. In the same provider, **Create a new channel → LINE Login**.
-   - App type: **Web app**
-2. **Basic settings**:
-   - Copy **Channel ID** and **Channel secret** (used in Supabase, step 4).
-   - **Linked LINE Official Account** → select the OA from step 3.2.
-     This is what lets the login screen offer “Add friend” (the app sends `bot_prompt=normal`) and lets the app read the friendship status.
-3. Leave the channel in **Developing** mode while testing (only channel admins/testers can log in), then **Publish** it for real users.
+1. In **LINE Official Account Manager**, create an Official Account (e.g. `mHungry`).
+2. In the OA's **Settings → Messaging API**, click **Enable Messaging API** and choose or create a provider.
+3. In the **LINE Developers Console**, open the new Messaging API channel:
+   - **Basic settings → Channel secret** → copy it into `LINE_MESSAGING_CHANNEL_SECRET`.
+   - **Messaging API → Channel access token (long-lived)** → click **Issue**, then copy it into `LINE_MESSAGING_CHANNEL_ACCESS_TOKEN`.
+   - **Messaging API → Bot basic ID / QR code** → copy the add-friend URL (e.g. `https://lin.ee/xxxxxxx`) into `NEXT_PUBLIC_LINE_OFFICIAL_ACCOUNT_URL`.
+4. In LINE Official Account Manager → **Response settings**:
+   - **Webhooks: On**
+   - **Auto-response messages: Off** (otherwise LINE also sends a generic reply to the link code)
 
 ---
 
-## 4. Configure Supabase
+## 4. Environment variables
 
-### 4.1 Add LINE as a custom OIDC provider
-
-Supabase Dashboard → **Authentication → Providers → New Provider** → **Auto-discovery (OIDC)**:
-
-| Field | Value |
-| --- | --- |
-| Identifier | `custom:line` (must match exactly — the code uses this name) |
-| Issuer | `https://access.line.me` |
-| Client ID | LINE Login **Channel ID** |
-| Client secret | LINE Login **Channel secret** |
-| Scopes | `openid profile` |
-| Email optional | **Enabled** (unless LINE has approved your channel for the `email` scope) |
-
-After saving, Supabase shows a read-only **Callback URL**. Copy it.
-
-### 4.2 Register the callback URL in LINE
-
-LINE Developers Console → LINE Login channel → **LINE Login** tab → **Callback URL** → paste the Supabase callback URL. Keep **PKCE** enabled.
-
-### 4.3 Allow manual identity linking
-
-Supabase Dashboard → **Authentication → Settings** → enable **Manual linking**.
-
-Existing email users link LINE from **Settings → Link LINE account** instead of signing up with LINE again, which avoids duplicate accounts.
-
-### 4.4 Redirect URLs
-
-Make sure **Authentication → URL Configuration** allows your site's `/auth/confirm` URL (e.g. `https://your-domain.example/**` and `http://localhost:3000/**` for local development). The LINE button redirects to `/auth/confirm?next=/dashboard&line=1`.
-
-### 4.5 Apply database migrations
-
-The `line_connections` table and its RLS policies are created by `supabase/migrations/20261007043623_line_integration.sql`. Apply all pending migrations:
-
-```bash
-pnpm dlx supabase@latest db push
-```
-
----
-
-## 5. Environment variables
-
-Set these **locally (`.env.local`) and in Vercel** (Project → Settings → Environment Variables):
+Add to `.env.local`:
 
 ```dotenv
-# Shows the LINE login / link UI
-NEXT_PUBLIC_LINE_LOGIN_ENABLED=true
-# Add-friend URL of the Official Account (step 3.2)
+NEXT_PUBLIC_LINE_ENABLED=true
 NEXT_PUBLIC_LINE_OFFICIAL_ACCOUNT_URL=https://lin.ee/your-add-friend-id
-
-# Messaging API channel (server-only — never prefix with NEXT_PUBLIC_)
 LINE_MESSAGING_CHANNEL_ACCESS_TOKEN=your-long-lived-channel-access-token
-LINE_MESSAGING_CHANNEL_SECRET=your-messaging-channel-secret
+LINE_MESSAGING_CHANNEL_SECRET=your-channel-secret
 
-# Protects the cron endpoint; at least 16 characters
-CRON_SECRET=generate-a-long-random-string
-
-# Required by the webhook, sync, and cron routes (server-side DB writes)
-SUPABASE_SERVICE_ROLE_KEY=...   # or SUPABASE_SECRET_KEY
-NEXT_PUBLIC_SITE_URL=https://your-domain.example
+CRON_SECRET=any-random-string-of-16+-chars
+# The link at the bottom of each LINE message. Use your tunnel URL if you
+# want it to open from a phone; localhost only works on this computer.
+NEXT_PUBLIC_SITE_URL=http://localhost:3000
 ```
 
-Generate a `CRON_SECRET`, for example:
+Restart `pnpm dev` afterwards: `NEXT_PUBLIC_*` values are read at startup.
+
+Never put the channel token, channel secret or `CRON_SECRET` in a `NEXT_PUBLIC_` variable.
+
+---
+
+## 5. Connect the webhook
+
+1. Start the app (`pnpm dev`) and the tunnel (`ngrok http 3000`). Copy the HTTPS forwarding URL, e.g. `https://abc123.ngrok-free.app`.
+2. LINE Developers Console → Messaging API channel → **Messaging API** tab:
+   - **Webhook URL**: `https://abc123.ngrok-free.app/api/line/webhook`
+   - Turn **Use webhook** on.
+   - Click **Verify** → it should say **Success**.
+
+The free ngrok URL changes each time you restart ngrok. When it does, update the webhook URL in the console.
+
+The webhook only accepts requests whose `x-line-signature` matches `LINE_MESSAGING_CHANNEL_SECRET`. It handles:
+
+| Event | Effect |
+| --- | --- |
+| Text message containing a valid link code | Links that LINE account to the code's owner, enables messages, replies "linked" |
+| Text message with an invalid or expired code | Replies "invalid or expired" |
+| `unfollow` (user blocked the OA) | `friend_status = 'blocked'`, messages disabled |
+| `follow` (user unblocked) | `friend_status = 'friend'` (messages stay as they were) |
+
+Other messages are ignored.
+
+---
+
+## 6. Link a user (in the app)
+
+1. Sign in to mHungry → **Settings → LINE notifications**.
+2. Click **Add Official Account** and add it as a friend in LINE.
+3. Click **Get a link code**. A code like `MH-7K2P9QXA` appears.
+4. In LINE, send that code to the Official Account within 15 minutes. Lowercase and spaces are fine.
+5. LINE replies *"✅ mHungry: LINE is linked…"*, and the Settings page switches to the linked state within a few seconds.
+6. Click **Send test message** → you should receive *"mHungry LINE notifications are connected successfully."*
+
+Each code works only once. Getting a new code invalidates the previous one. **Unlink LINE** in Settings removes the connection.
+
+---
+
+## 7. Send the daily reminders
+
+Add an item that expires today or tomorrow, then run:
 
 ```bash
-openssl rand -hex 32
+pnpm reminders
 ```
 
-Notes:
+Expected output:
 
-- `NEXT_PUBLIC_*` values are baked in at build time, so **redeploy** after changing them.
-- `NEXT_PUBLIC_SITE_URL` is used for the link at the bottom of each LINE message.
-- Never expose the LINE channel token/secret, `CRON_SECRET`, or the Supabase service-role key with a `NEXT_PUBLIC_` prefix.
-
----
-
-## 6. Configure the webhook
-
-LINE Developers Console → Messaging API channel → **Messaging API** tab:
-
-1. **Webhook URL**: `https://your-domain.example/api/line/webhook`
-2. Turn **Use webhook** on.
-3. Click **Verify** → it should report **Success**.
-
-The webhook verifies the `x-line-signature` header with `LINE_MESSAGING_CHANNEL_SECRET` and handles only:
-
-- `follow` → sets `friend_status = 'friend'`
-- `unfollow` (user blocked the OA) → sets `friend_status = 'blocked'` and `messaging_enabled = false`
-
-Events are matched by LINE user ID, so they only update users who have already linked LINE in mHungry.
-
----
-
-## 7. Daily cron
-
-The schedule lives in `vercel.json`:
-
-```json
-{ "crons": [{ "path": "/api/cron/expiration-reminders", "schedule": "0 0 * * *" }] }
+```
+200 {"ok":true,"created":1,"pushSent":0,"lineSent":1,"lineFailed":0}
 ```
 
-- Runs daily at **00:00 UTC = 09:00 JST**.
-- Vercel automatically sends `Authorization: Bearer $CRON_SECRET`; requests without it get `401`.
-- On the Vercel Hobby plan, cron timing may drift within the hour.
-- Cron jobs run on **production** deployments only.
+Run it again and `created`/`lineSent` are `0`: reminders are never re-sent on the same day. To run it every day automatically, see the Task Scheduler steps in [LOCAL_MYSQL_SETUP.md](LOCAL_MYSQL_SETUP.md#daily-expiration-reminders).
 
-What a run does:
+Each user gets **one** LINE message per day listing up to 10 items, then "…and N more". This keeps you inside the Official Account's free monthly message quota. The text follows the user's language (English or Japanese).
 
-1. Finds `available` inventory items expiring within the next 7 days.
-2. Keeps the items whose days-until-expiry match the user's `reminder_days` (default `{0,1,3}`; options in the UI are 0, 1, 3, 7).
-3. Creates in-app notifications (deduplicated per item/day, so **re-running the cron on the same day never re-sends**).
-4. Sends **one LINE digest per user per day** (up to 10 items listed, then “…and N more”) to stay within the Official Account's free monthly message quota.
-5. Writes the message in the user's saved language (`profiles.language`, English or Japanese).
-
-Example message (Japanese profile):
+Example (Japanese profile):
 
 ```
 【mHungry】期限が近い食品があります（2件）
@@ -196,75 +144,48 @@ Example message (Japanese profile):
 ・卵 — あと3日
 
 食べる前に、におい・見た目・保存状態を確認してください。
-https://your-domain.example/dashboard
+http://localhost:3000/dashboard
 ```
 
----
-
-## 8. Deploy and verify
-
-1. **Redeploy** the app on Vercel after setting the env vars.
-2. Sign in to mHungry (email or **Continue with LINE**).
-3. Go to **Settings → LINE notifications**:
-   1. Click **Link LINE account** (email users) and approve on the LINE consent screen. Tick **Add friend** if it is offered.
-   2. If the card says *“Add the Official Account before enabling messages”*, click **Add Official Account** and add it as a friend.
-   3. Click **Enable LINE messages**.
-   4. Click **Send test message** → you should get *“mHungry LINE notifications are connected successfully.”* in LINE.
-4. In **Settings → Expiration reminders**, confirm at least one reminder day is checked.
-5. Add an inventory item that expires today or tomorrow.
-6. Trigger the cron manually instead of waiting until 09:00 JST:
-
-   ```bash
-   curl -H "Authorization: Bearer $CRON_SECRET" https://your-domain.example/api/cron/expiration-reminders
-   ```
-
-   A successful response looks like:
-
-   ```json
-   { "ok": true, "created": 1, "pushSent": 0, "lineSent": 1, "lineFailed": 0 }
-   ```
-
-   Run it again and `created`/`lineSent` should be `0` — that's the same-day duplicate protection working.
-
-To check the stored state, run in the Supabase SQL editor:
+Check the stored state in MySQL Workbench:
 
 ```sql
-select user_id, display_name, friend_status, messaging_enabled, last_delivery_at
-from public.line_connections;
+SELECT u.email, l.display_name, l.friend_status, l.messaging_enabled, l.last_delivery_at
+FROM line_connections l JOIN users u ON u.id = l.user_id;
 ```
 
 ---
 
-## 9. Troubleshooting
+## 8. Troubleshooting
 
 | Symptom | Likely cause / fix |
 | --- | --- |
-| No LINE section in Settings / no LINE button | `NEXT_PUBLIC_LINE_LOGIN_ENABLED` is not `true`, or the app wasn't redeployed after setting it. |
-| “LINE sign-in could not start” | Supabase provider identifier is not exactly `custom:line`, or the provider is disabled. |
-| LINE shows a callback/redirect error | The Supabase callback URL is missing from the LINE Login channel, or `/auth/confirm` is not in Supabase's allowed redirect URLs. |
-| Linking fails for an email user | **Manual linking** is not enabled in Supabase Auth settings. |
-| Only some people can log in with LINE | The LINE Login channel is still in **Developing** mode — publish it or add testers. |
-| Enable / Test buttons are greyed out | `friend_status` isn't `friend`. Add the OA as a friend. If the user was already a friend before linking and the status didn't update, block and unblock the OA in LINE (this sends a fresh `follow` event), then reload Settings. |
-| Webhook **Verify** fails | Wrong URL, `LINE_MESSAGING_CHANNEL_SECRET` not set (503) or wrong (401), or the service-role key is missing (503). |
-| Test message returns “LINE Messaging API is not configured” | `LINE_MESSAGING_CHANNEL_ACCESS_TOKEN` is missing on the server. |
-| Test message fails (502) | Token invalid/revoked, or the Login and Messaging channels are under **different providers** (user ID mismatch). |
-| Cron returns `401` | `CRON_SECRET` missing, under 16 chars, or the `Authorization` header doesn't match. |
-| Cron returns `ok` but `lineSent: 0` | No items match the user's reminder days today, LINE messages are disabled, the user isn't a friend, or reminders were already sent today. |
-| `lineFailed` > 0 | Check Vercel runtime logs for `LINE reminder failed (status)`. `429` means the monthly message quota is used up. In-app notifications are still created. |
+| No LINE section in Settings | `NEXT_PUBLIC_LINE_ENABLED` isn't `true`, or `pnpm dev` wasn't restarted. |
+| Webhook **Verify** fails | The tunnel isn't running or the URL changed (update it in the console). A 401 means `LINE_MESSAGING_CHANNEL_SECRET` is wrong; a 503 means it or `DATABASE_URL` is missing. |
+| Sending the code gets no reply | Webhooks are off in OA Manager, the webhook URL is stale, or `LINE_MESSAGING_CHANNEL_ACCESS_TOKEN` is missing (replies need it). Check the `pnpm dev` console. |
+| Reply says the code is invalid or expired | It's older than 15 minutes, was already used, or a newer code replaced it. Get a new code. |
+| Generic auto-reply alongside the link reply | Turn off **Auto-response messages** in OA Manager. |
+| Enable/Test buttons are greyed out | The user blocked the OA. Unblock it in LINE (this sends `follow`), then reload Settings. |
+| Test message fails (502) | The channel access token is invalid or was reissued. |
+| `pnpm reminders` returns 401 | `CRON_SECRET` is missing, shorter than 16 characters, or different from what the server loaded. Restart `pnpm dev`. |
+| `pnpm reminders` can't connect | The app isn't running, or `NEXT_PUBLIC_SITE_URL` points somewhere else. |
+| `lineSent: 0` | No items match today's reminder days, messages are disabled, or reminders were already sent today. |
+| `lineFailed` > 0 | Check the console for `LINE reminder failed (status)`. A `429` means the monthly message quota is used up. In-app notifications are still created. |
 
 ---
 
-## 10. Related code
+## 9. Related code
 
 | File | Purpose |
 | --- | --- |
-| `src/app/api/cron/expiration-reminders/route.ts` | Daily reminder job |
-| `src/lib/business/reminders.ts` | Message text and LINE digest builder |
-| `src/lib/line/messaging.ts` | LINE push API client |
-| `src/app/api/line/webhook/route.ts` | Follow/unfollow webhook |
-| `src/app/api/line/sync/route.ts` | Saves the linked LINE identity and friendship status |
+| `src/app/api/line/link-code/route.ts` | Issue a link code (POST) / unlink (DELETE) |
+| `src/lib/line/link-code.ts` | Code format, parsing and hashing |
+| `src/app/api/line/webhook/route.ts` | Signed webhook: link codes, follow/unfollow |
 | `src/app/api/line/preferences/route.ts` | Enable/disable LINE messages |
 | `src/app/api/line/test/route.ts` | Test message |
+| `src/lib/line/messaging.ts` | Push, reply and profile API calls |
+| `src/app/api/cron/expiration-reminders/route.ts` | Daily reminder job |
+| `src/lib/business/reminders.ts` | Message text and LINE digest builder |
 | `src/components/line-settings.tsx` | Settings UI |
-| `supabase/migrations/20261007043623_line_integration.sql` | `line_connections` table and RLS |
-| `vercel.json` | Cron schedule |
+| `mysql/schema.sql` | `line_connections` and `line_link_codes` tables |
+| `scripts/run-reminders.mjs` | `pnpm reminders` |

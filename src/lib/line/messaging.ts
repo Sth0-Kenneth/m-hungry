@@ -36,3 +36,37 @@ export async function sendLinePush(lineUserId: string, text: string) {
   if (!response.ok) throw new LineMessagingError(response.status);
   return { sent: true as const };
 }
+
+/** Replies to a webhook event. Replies are free and don't count toward the monthly push quota. */
+export async function replyLineMessage(replyToken: string, text: string) {
+  const token = serverEnv.LINE_MESSAGING_CHANNEL_ACCESS_TOKEN;
+  if (!token || !replyToken) return { sent: false as const };
+  const response = await fetch("https://api.line.me/v2/bot/message/reply", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ replyToken, messages: [{ type: "text", text: text.slice(0, 5_000) }] }),
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!response.ok) throw new LineMessagingError(response.status);
+  return { sent: true as const };
+}
+
+/** Best-effort display name and picture for a user who is a friend of the Official Account. */
+export async function getLineProfile(lineUserId: string) {
+  const token = serverEnv.LINE_MESSAGING_CHANNEL_ACCESS_TOKEN;
+  if (!token || !lineUserIdSchema.safeParse(lineUserId).success) return null;
+  try {
+    const response = await fetch(`https://api.line.me/v2/bot/profile/${lineUserId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { displayName?: unknown; pictureUrl?: unknown };
+    return {
+      displayName: typeof body.displayName === "string" ? body.displayName.slice(0, 200) : null,
+      pictureUrl: typeof body.pictureUrl === "string" && body.pictureUrl.length <= 2048 ? body.pictureUrl : null,
+    };
+  } catch {
+    return null;
+  }
+}

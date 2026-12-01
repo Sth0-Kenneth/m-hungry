@@ -5,8 +5,7 @@ import { useRouter } from "next/navigation";
 import { LoaderCircle, AlertTriangle, Plus, Trash2 } from "lucide-react";
 import { CameraCapture } from "./camera-capture";
 import { useI18n } from "./locale-provider";
-import { createClient } from "@/lib/supabase/client";
-import { imageStoragePath, imageUploadDetails } from "@/lib/image-upload";
+import { deleteUploadedImage, uploadImage } from "@/lib/client-upload";
 import type { ReceiptDraft } from "@/lib/types";
 import { receiptAiSchema } from "@/lib/validation";
 import { toast } from "sonner";
@@ -29,17 +28,12 @@ export function ReceiptScanner() {
     setBusy(true);
     setError("");
     try {
-      const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user) throw new Error(t("receipt.sessionExpired"));
-      const upload = imageUploadDetails(file);
-      const path = imageStoragePath(user.id, upload.extension);
-      const { error: uploadError } = await supabase.storage
-        .from("receipts")
-        .upload(path, file, { contentType: upload.contentType, upsert: false });
-      if (uploadError) throw new Error(t("receipt.uploadFailed"));
+      let path: string;
+      try {
+        ({ path } = await uploadImage("receipts", file));
+      } catch (reason) {
+        throw new Error(reason instanceof Error && reason.message.includes("session") ? t("receipt.sessionExpired") : t("receipt.uploadFailed"));
+      }
       uploadedPath = path;
       setImagePath(path);
       setOcrProgress(0);
@@ -63,7 +57,7 @@ export function ReceiptScanner() {
       toast.success(t("receipt.readSuccess"));
     } catch (reason) {
       if (uploadedPath) {
-        await createClient().storage.from("receipts").remove([uploadedPath]).catch(() => undefined);
+        await deleteUploadedImage("receipts", uploadedPath);
         setImagePath("");
       }
       setError(reason instanceof Error ? reason.message : t("receipt.processFailed"));

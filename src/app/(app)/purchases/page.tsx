@@ -1,12 +1,16 @@
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
+import { query } from "@/lib/db";
 import { PageHeader } from "@/components/page-header";
 import { EmptyState } from "@/components/empty-state";
 import { getI18n } from "@/lib/i18n/server";
 
 export default async function Page() {
-  const [{ user, supabase }, { t, locale }] = await Promise.all([requireUser(), getI18n()]);
-  const { data } = await supabase.from("purchases").select("*").eq("user_id", user.id).order("purchase_date", { ascending: false });
+  const [{ user }, { t, locale }] = await Promise.all([requireUser(), getI18n()]);
+  const data = await query<{ id: string; store_name: string | null; purchase_date: string | null; currency: string; total_amount: number | null }>(
+    "SELECT * FROM purchases WHERE user_id = ? ORDER BY purchase_date IS NULL, purchase_date DESC, created_at DESC",
+    [user.id],
+  );
   return (
     <main className="page">
       <PageHeader eyebrow={t("purchases.eyebrow")} title={t("purchases.title")} />

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { authenticated, externalFailure } from "@/lib/api";
+import { query } from "@/lib/db";
 import { recipeSearchProvider } from "@/lib/recipes/search-provider";
 import type { InventoryItem } from "@/lib/types";
 import { recipeSearchRequestSchema } from "@/lib/validation";
@@ -14,15 +15,14 @@ export async function POST(request: Request) {
 
   let inventory: InventoryItem[] = [];
   if (parsed.data.includeInventory) {
-    const { data, error } = await auth.supabase
-      .from("inventory_items")
-      .select("*")
-      .eq("user_id", auth.user.id)
-      .eq("status", "available")
-      .order("expiration_date", { ascending: true, nullsFirst: false })
-      .limit(30);
-    if (error) return externalFailure("Inventory could not be loaded.");
-    inventory = (data ?? []) as InventoryItem[];
+    try {
+      inventory = await query<InventoryItem>(
+        "SELECT * FROM inventory_items WHERE user_id = ? AND status = 'available' ORDER BY expiration_date IS NULL, expiration_date ASC LIMIT 30",
+        [auth.user.id],
+      );
+    } catch {
+      return externalFailure("Inventory could not be loaded.");
+    }
   }
 
   try {

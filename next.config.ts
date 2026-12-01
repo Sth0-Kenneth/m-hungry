@@ -32,6 +32,9 @@ const privatePageSources = [
 ].flatMap((path) => [path, `${path}/:path*`]);
 
 const nextConfig: NextConfig = {
+  // Load the MySQL driver from node_modules at runtime instead of bundling it
+  // (it requires charset encodings dynamically).
+  serverExternalPackages: ["mysql2"],
   turbopack: {
     root: process.cwd(),
   },

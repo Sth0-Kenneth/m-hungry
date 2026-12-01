@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Plus, Search } from "lucide-react";
 import { requireUser } from "@/lib/auth";
+import { query } from "@/lib/db";
 import type { InventoryItem } from "@/lib/types";
 import { PageHeader } from "@/components/page-header";
 import { InventoryCard } from "@/components/inventory-card";
@@ -8,13 +9,24 @@ import { EmptyState } from "@/components/empty-state";
 import { getI18n } from "@/lib/i18n/server";
 
 export default async function Page({ searchParams }: { searchParams: Promise<{ q?: string; storage?: string }> }) {
-  const [{ user, supabase }, { t }] = await Promise.all([requireUser(), getI18n()]);
+  const [{ user }, { t }] = await Promise.all([requireUser(), getI18n()]);
   const params = await searchParams;
-  let query = supabase.from("inventory_items").select("*").eq("user_id", user.id).eq("status", "available").order("expiration_date", { ascending: true, nullsFirst: false });
-  if (params.q) query = query.ilike("name", `%${params.q}%`);
-  if (params.storage) query = query.eq("storage_location", params.storage);
-  const { data } = await query;
-  const items = (data ?? []) as InventoryItem[];
+  const filters: string[] = [];
+  const values: unknown[] = [user.id];
+  if (params.q) {
+    // Escape LIKE wildcards so the search is literal (utf8mb4_0900_ai_ci is case-insensitive, like ilike).
+    filters.push("AND name LIKE ?");
+    values.push(`%${params.q.slice(0, 120).replace(/[\\%_]/g, "\\$&")}%`);
+  }
+  if (params.storage) {
+    filters.push("AND storage_location = ?");
+    values.push(params.storage);
+  }
+  const items = await query<InventoryItem>(
+    `SELECT * FROM inventory_items WHERE user_id = ? AND status = 'available' ${filters.join(" ")}
+      ORDER BY expiration_date IS NULL, expiration_date ASC`,
+    values,
+  );
   return (
     <main className="page">
       <PageHeader eyebrow={t("inventory.eyebrow")} title={t("inventory.title")} description={t("inventory.description")} action={<Link className="btn-primary shrink-0" href="/inventory/new"><Plus size={18} /><span className="hidden sm:inline">{t("inventory.add")}</span></Link>} />

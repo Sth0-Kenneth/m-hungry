@@ -4,12 +4,16 @@ import { RecipeStudio } from "@/components/recipe-studio";
 import { PageHeader } from "@/components/page-header";
 import { getI18n } from "@/lib/i18n/server";
 import { requireUser } from "@/lib/auth";
+import { query, queryOne } from "@/lib/db";
 
 export default async function Page() {
-  const [{ locale }, { user, supabase }] = await Promise.all([getI18n(), requireUser()]);
-  const [{ data: settings }, { data: history }] = await Promise.all([
-    supabase.from("user_settings").select("preferred_cooking_time").eq("user_id", user.id).maybeSingle(),
-    supabase.from("recipes").select("id,title,source_type,created_at,cooking_time_minutes").eq("user_id", user.id).order("created_at", { ascending: false }).limit(12),
+  const [{ locale }, { user }] = await Promise.all([getI18n(), requireUser()]);
+  const [settings, history] = await Promise.all([
+    queryOne<{ preferred_cooking_time: number | null }>("SELECT preferred_cooking_time FROM user_settings WHERE user_id = ?", [user.id]),
+    query<{ id: string; title: string; source_type: string; created_at: string; cooking_time_minutes: number | null }>(
+      "SELECT id, title, source_type, created_at, cooking_time_minutes FROM recipes WHERE user_id = ? ORDER BY created_at DESC LIMIT 12",
+      [user.id],
+    ),
   ]);
 
   return (

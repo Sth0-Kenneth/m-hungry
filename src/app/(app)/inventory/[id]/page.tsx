@@ -1,5 +1,6 @@
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
+import { queryOne } from "@/lib/db";
 import type { InventoryItem } from "@/lib/types";
 import { PageHeader } from "@/components/page-header";
 import { InventoryForm } from "@/components/inventory-form";
@@ -10,10 +11,9 @@ import { getI18n } from "@/lib/i18n/server";
 
 export default async function Page({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const [{ user, supabase }, { t }] = await Promise.all([requireUser(), getI18n()]);
-  const { data } = await supabase.from("inventory_items").select("*").eq("id", id).eq("user_id", user.id).single();
-  if (!data) notFound();
-  const item = data as InventoryItem;
+  const [{ user }, { t }] = await Promise.all([requireUser(), getI18n()]);
+  const item = await queryOne<InventoryItem>("SELECT * FROM inventory_items WHERE id = ? AND user_id = ?", [id, user.id]);
+  if (!item) notFound();
   return (
     <main className="page max-w-3xl">
       <PageHeader eyebrow={t("inventory.itemEyebrow")} title={item.name} action={<ExpirationBadge date={item.expiration_date} />} />

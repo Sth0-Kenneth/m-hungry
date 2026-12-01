@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-vi.mock("@/lib/server-env", () => ({ serverEnv: { CRON_SECRET: "test-cron-secret-123456" } }));
+vi.mock("@/lib/server-env", () => ({ serverEnv: { CRON_SECRET: "test-cron-secret-123456" }, isDatabaseConfigured: true }));
 vi.mock("@/lib/firebase-admin", () => ({ adminMessaging: () => null }));
 vi.mock("@/lib/site-url", () => ({ getSiteUrl: () => "https://mhungry.example" }));
 
@@ -14,41 +14,33 @@ vi.mock("@/lib/line/messaging", () => ({
 type Row = Record<string, unknown>;
 const db: Record<string, Row[]> = {};
 const insertedKeys = new Set<string>();
-const updates: { table: string; values: Row }[] = [];
+const updates: { table: string; sql: string; params: unknown[] }[] = [];
 
-/** Minimal chainable stand-in for the Supabase query builder used by the route. */
-function query(table: string) {
-  let mode: "select" | "upsert" | "update" = "select";
-  let payload: Row[] = [];
-  const filters: ((row: Row) => boolean)[] = [];
-  const builder = {
-    select: () => builder,
-    eq: (col: string, value: unknown) => (filters.push((r) => r[col] === value), builder),
-    in: (col: string, values: unknown[]) => (filters.push((r) => values.includes(r[col])), builder),
-    gte: () => builder,
-    lte: () => builder,
-    order: () => builder,
-    range: () => builder,
-    upsert: (rows: Row[]) => ((mode = "upsert"), (payload = rows), builder),
-    update: (values: Row) => ((mode = "update"), updates.push({ table, values }), builder),
-    then: (resolve: (value: { data: unknown; error: null }) => void) => {
-      if (mode === "upsert") {
-        // Emulates ON CONFLICT DO NOTHING RETURNING: only new rows come back.
-        const fresh = payload.filter((row) => {
-          const key = `${row.inventory_item_id}:${row.reminder_days}:${row.scheduled_for}`;
-          if (insertedKeys.has(key)) return false;
-          insertedKeys.add(key);
-          return true;
-        });
-        return resolve({ data: fresh.map((row, i) => ({ id: `n-${insertedKeys.size}-${i}`, ...row })), error: null });
-      }
-      if (mode === "update") return resolve({ data: null, error: null });
-      return resolve({ data: (db[table] ?? []).filter((row) => filters.every((f) => f(row))), error: null });
-    },
-  };
-  return builder;
+/** Minimal in-memory stand-in for the MySQL statements the route runs. */
+async function fakeQuery(sql: string, params: unknown[] = []): Promise<Row[]> {
+  const table = sql.match(/FROM (\w+)/)?.[1] ?? "";
+  if (table === "inventory_items") return (db.inventory_items ?? []).filter((row) => row.status === "available");
+  const ids = (params[0] ?? []) as unknown[];
+  const key = table === "profiles" ? "id" : "user_id";
+  return (db[table] ?? []).filter((row) => ids.includes(row[key]));
 }
-vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({ from: query }) }));
+async function fakeExecute(sql: string, params: unknown[] = []) {
+  if (sql.includes("INSERT IGNORE INTO notifications")) {
+    // Emulates the unique (inventory_item_id, reminder_days, scheduled_for) key.
+    const slot = `${params[2]}:${params[6]}:${(params[5] as Date).toISOString()}`;
+    if (insertedKeys.has(slot)) return 0;
+    insertedKeys.add(slot);
+    return 1;
+  }
+  const table = sql.match(/UPDATE (\w+)/)?.[1];
+  if (table) updates.push({ table, sql, params });
+  return 1;
+}
+vi.mock("@/lib/db", () => ({
+  query: (sql: string, params?: unknown[]) => fakeQuery(sql, params),
+  execute: (sql: string, params?: unknown[]) => fakeExecute(sql, params),
+  newId: () => crypto.randomUUID(),
+}));
 
 const LINE_A = "U" + "a".repeat(32);
 const LINE_B = "U" + "b".repeat(32);
@@ -125,9 +117,10 @@ describe("expiration reminder cron", () => {
   it("stores localized in-app notifications and marks LINE deliveries as sent", async () => {
     const { GET } = await import("./route");
     await GET(cronRequest());
-    const sent = updates.filter((u) => u.table === "notifications" && u.values.delivery_status === "sent");
+    const sent = updates.filter((u) => u.table === "notifications" && u.sql.includes("delivery_status = 'sent'"));
     expect(sent).toHaveLength(2);
-    expect(updates.some((u) => u.table === "line_connections" && u.values.last_delivery_at)).toBe(true);
+    expect(sent.flatMap((u) => u.params[0] as string[])).toHaveLength(4); // alice's 3 items + bob's 1
+    expect(updates.some((u) => u.table === "line_connections" && u.sql.includes("last_delivery_at"))).toBe(true);
   });
 
   it("does not re-send when the cron runs twice on the same day", async () => {
@@ -145,6 +138,6 @@ describe("expiration reminder cron", () => {
     const { GET } = await import("./route");
     const body = await (await GET(cronRequest())).json();
     expect(body).toMatchObject({ created: 5, lineSent: 1, lineFailed: 1 });
-    expect(updates.some((u) => u.table === "notifications" && u.values.delivery_status === "failed")).toBe(true);
+    expect(updates.some((u) => u.table === "notifications" && u.sql.includes("delivery_status = 'failed'"))).toBe(true);
   });
 });

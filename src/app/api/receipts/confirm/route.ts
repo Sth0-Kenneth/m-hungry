@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { createClient } from "@/lib/supabase/server";
+import { getCurrentUser } from "@/lib/auth";
+import { confirmReceipt } from "@/lib/data/inventory-ops";
 import { receiptAiSchema } from "@/lib/validation";
 import { getI18n } from "@/lib/i18n/server";
 import { normalizeInventoryMeasurement } from "@/lib/business/units";
@@ -13,10 +14,7 @@ const schema = receiptAiSchema.extend({
 export async function POST(request: Request) {
   const { t, locale } = await getI18n();
   try {
-    const supabase = await createClient();
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+    const user = await getCurrentUser();
     if (!user) return NextResponse.json({ error: t("receipt.authRequired") }, { status: 401 });
     const parsed = schema.safeParse(await request.json());
     if (!parsed.success || !parsed.data.imagePath.startsWith(`${user.id}/`)) {
@@ -32,22 +30,24 @@ export async function POST(request: Request) {
       }, locale);
       return { ...item, quantity: normalized.quantity, unit: normalized.unit };
     });
-    const { data, error } = await supabase.rpc("confirm_receipt", {
-      p_image_path: receipt.imagePath,
-      p_store_name: receipt.storeName,
-      p_purchase_date: receipt.purchaseDate,
-      p_currency: receipt.currency,
-      p_subtotal: receipt.subtotal,
-      p_tax: receipt.tax,
-      p_total: receipt.total,
-      p_raw_ocr_text: receipt.rawOcrText,
-      p_items: items,
-    });
-    if (error) {
-      console.error("Receipt confirmation failed", error.code);
+    let purchaseId: string;
+    try {
+      purchaseId = await confirmReceipt(user.id, {
+        imagePath: receipt.imagePath,
+        storeName: receipt.storeName,
+        purchaseDate: receipt.purchaseDate,
+        currency: receipt.currency,
+        subtotal: receipt.subtotal,
+        tax: receipt.tax,
+        total: receipt.total,
+        rawOcrText: receipt.rawOcrText,
+        items,
+      });
+    } catch (error) {
+      console.error("Receipt confirmation failed", (error as { code?: string }).code ?? (error instanceof Error ? error.message : "unknown"));
       return NextResponse.json({ error: t("receipt.saveFailed") }, { status: 500 });
     }
-    return NextResponse.json({ purchaseId: data });
+    return NextResponse.json({ purchaseId });
   } catch {
     return NextResponse.json({ error: t("receipt.saveFailed") }, { status: 500 });
   }

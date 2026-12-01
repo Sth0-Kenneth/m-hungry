@@ -57,3 +57,6 @@ next-env.d.ts
 /release/
 /render-mhungry-loop.mjs
 /supabase/.temp/
+
+# local MySQL build: uploaded images
+/storage/
